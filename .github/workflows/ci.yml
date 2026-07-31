@@ -1,0 +1,51 @@
+name: Java 21 CI Pipeline & Quality Assurance
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-and-test:
+    name: Build & Test (Java 21 Virtual Threads)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Código Fonte
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 21 (Eclipse Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Compilar e Executar Testes Automatizados (JUnit 5 + AssertJ)
+        run: mvn clean test -B
+
+      - name: Gerar Pacote JAR Final (Shaded Package)
+        run: mvn package -DskipTests -B
+
+      - name: Upload de Artefato JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: bank-aggregator-service-jar
+          path: build/*.jar
+
+  docker-build:
+    name: Validação de Build da Imagem Docker
+    needs: build-and-test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Código Fonte
+        uses: actions/checkout@v4
+
+      - name: Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build da Imagem Docker (Multi-Stage Production Build)
+        run: |
+          docker build -t bank-aggregator-service:latest .

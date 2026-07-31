@@ -14,6 +14,24 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 
+/**
+ * 💡 Fala Dev! Este componente de Benchmark serve para PROVAR na prática a diferença de performance.
+ *
+ * Como ele funciona?
+ * Ele executa o exato mesmo cenário de estresse (ex: N requisições simultâneas consultando 50 parceiros de I/O) sob duas abordagens:
+ *
+ * 1. Abordagem Tradicional: Platform Threads (`Executors.newFixedThreadPool(50)`).
+ *    - O sistema cria um pool limitado de 50 Threads reais do SO.
+ *    - Quando chegam múltiplas requisições, as threads do pool entram em contenção e filas de espera.
+ *
+ * 2. Abordagem Java 21 Project Loom: Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`).
+ *    - Cada sub-tarefa de I/O ganha sua própria Virtual Thread leve.
+ *    - As Virtual Threads se desmontam do Carrier Thread quando aguardam resposta de rede, liberando o processador.
+ *
+ * O resultado retorna métricas comparativas em milissegundos e o fator de aceleração (speedup ratio).
+ *
+ * @author Geovane Paredes
+ */
 @Service
 public class BenchmarkEngine {
 
@@ -26,8 +44,10 @@ public class BenchmarkEngine {
     }
 
     /**
-     * Executa benchmark comparativo de concorrência:
-     * Platform Threads (ThreadPool fixo tradicional) VS Virtual Threads (Java 21 Project Loom).
+     * Executa o benchmark comparativo de concorrência.
+     *
+     * @param concurrentRequests Número de requisições simultâneas no teste (ex: 15).
+     * @return Resultado detalhado do benchmark com comparações empíricas.
      */
     public BenchmarkResult runConcurrencyBenchmark(int concurrentRequests) {
         List<PartnerMetadata> partners = partnerRegistry.getAllPartners(); // 50 parceiros por requisição
@@ -48,7 +68,7 @@ public class BenchmarkEngine {
         long platformDurationMs = System.currentTimeMillis() - platformStartTime;
         double platformAvgTimeMs = (double) platformDurationMs / concurrentRequests;
 
-        // 2. Benchmark com Virtual Threads (Project Loom - 1 Virtual Thread leve por I/O)
+        // 2. Benchmark com Virtual Threads (Project Loom - 1 Virtual Thread por I/O)
         long virtualStartTime = System.currentTimeMillis();
         long virtualThreadsCarrierCount;
 

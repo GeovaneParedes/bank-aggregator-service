@@ -15,6 +15,31 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
+/**
+ * 💡 Fala Dev! Este é o CORAÇÃO do Bank Aggregator Service.
+ *
+ * Arquitetura e Decisão de Design:
+ * Quando um cliente abre o aplicativo bancário, precisamos carregar todo o seu ecossistema financeiro (50 APIs parceiras).
+ * Se fizéssemos isso de forma sequencial, com cada API levando ~300ms, o tempo total seria 50 * 300ms = 15 SEGUNDOS! O usuário fecharia o app.
+ *
+ * Como resolvemos isso aqui?
+ * 1. Padrão Scatter-Gather (Fan-Out / Fan-In):
+ *    - **Scatter (Fan-Out):** Disparamos 50 chamadas assíncronas simultâneas, uma para cada parceiro bancário.
+ *    - **Fan-In:** Aguardamos e consolidamos todos os resultados em um único DTO (`CustomerDashboard`).
+ *
+ * 2. Por que Java 21 Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`)?
+ *    - Em um ThreadPool clássico de 50 Threads do SO, se recebermos 100 requisições simultâneas de clientes,
+ *      precisaríamos de 100 * 50 = 5.000 Threads do SO! A JVM estouraria a memória RAM (OOM) rapidamente.
+ *    - Com Virtual Threads do Java 21, criar 5.000 ou 50.000 Virtual Threads custa apenas alguns megabytes de RAM!
+ *    - Não precisamos escrever código reativo complexo e difícil de debugar (WebFlux / RxJava / Mono / Flux).
+ *      Escrevemos código imperativo simples, síncrono e fácil de manter, mantendo a performance reativa!
+ *
+ * 3. SLA Budget & Resilience (Resiliência de Borda):
+ *    - Não deixamos uma API parceira travada prender a requisição do usuário infinitamente.
+ *    - Utilizamos `CompletableFuture.allOf(...).get(maxSlaTimeoutMs, TimeUnit.MILLISECONDS)` para impor um orçamento rígido de tempo.
+ *
+ * @author Geovane Paredes
+ */
 @Service
 public class BankAggregatorEngine {
 
@@ -27,8 +52,11 @@ public class BankAggregatorEngine {
     }
 
     /**
-     * Agrega dados de 50 microsserviços bancários em paralelo utilizando Java 21 Virtual Threads.
-     * Aplica controle de SLA (Timeout máximo global) para resiliência de borda.
+     * Agrega o portfólio completo do cliente consultando os 50 parceiros bancários em paralelo.
+     *
+     * @param userId ID do cliente.
+     * @param maxSlaTimeoutMs Tempo máximo limite em ms (SLA Budget).
+     * @return Dashboard com todos os parceiros consultados e métricas de execução.
      */
     public CustomerDashboard aggregateFullDashboard(String userId, long maxSlaTimeoutMs) {
         List<PartnerMetadata> partners = partnerRegistry.getAllPartners();
@@ -36,40 +64,48 @@ public class BankAggregatorEngine {
     }
 
     /**
-     * Agrega apenas os N principais parceiros de alta prioridade.
+     * Agrega apenas os N principais parceiros de maior prioridade (ex: resumo rápido para tela inicial).
+     *
+     * @param userId ID do cliente.
+     * @param topCount Número de parceiros prioritários (ex: 5).
+     * @param maxSlaTimeoutMs SLA em ms.
+     * @return Dashboard consolidado dos parceiros prioritários.
      */
     public CustomerDashboard aggregateQuickSummary(String userId, int topCount, long maxSlaTimeoutMs) {
         List<PartnerMetadata> partners = partnerRegistry.getTopPartners(topCount);
         return executeScatterGather(userId, partners, maxSlaTimeoutMs);
     }
 
+    /**
+     * Executa o padrão Fan-Out / Fan-In utilizando Virtual Threads.
+     */
     private CustomerDashboard executeScatterGather(String userId, List<PartnerMetadata> partners, long maxSlaTimeoutMs) {
         long startTime = System.currentTimeMillis();
-        log.info("Iniciando Fan-Out para {} parceiros do usuário [{}] usando Virtual Threads...", partners.size(), userId);
+        log.info("Iniciando Fan-Out para {} parceiros do usuário [{}] utilizando Java 21 Virtual Threads...", partners.size(), userId);
 
-        // Executor baseado em Java 21 Virtual Threads (uma Virtual Thread leve por sub-tarefa de I/O)
+        // Instancia um Executor leve baseado em Virtual Threads para este bloco de processamento
         try (ExecutorService vThreadExecutor = Executors.newVirtualThreadPerTaskExecutor()) {
             
-            // Dispara requisições paralelas (Scatter)
+            // 1. SCATTER (Fan-Out): Mapeia cada parceiro em uma tarefa executada em sua própria Virtual Thread
             List<CompletableFuture<PartnerResponse>> futures = partners.stream()
                     .map(partner -> CompletableFuture.supplyAsync(
-                            () -> safeInvokePartner(partner, userId, maxSlaTimeoutMs),
+                            () -> safeInvokePartner(partner, userId),
                             vThreadExecutor
                     ))
                     .toList();
 
-            // Aguarda a conclusão de todos ou até estourar o SLA global
+            // 2. Aguarda a conclusão paralela de todas as Virtual Threads respeitando o orçamento de SLA
             CompletableFuture<Void> allOf = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
 
             try {
                 allOf.get(maxSlaTimeoutMs, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
-                log.warn("SLA Timeout ({}) ms atingido durante agregação para o usuário {}", maxSlaTimeoutMs, userId);
+                log.warn("SLA Timeout ({}ms) atingido na agregação para o usuário {}", maxSlaTimeoutMs, userId);
             } catch (Exception e) {
-                log.error("Erro durante espera da agregação paralela: {}", e.getMessage());
+                log.error("Exceção inesperada durante espera da agregação paralela: {}", e.getMessage());
             }
 
-            // Coleta os resultados já concluídos (Fan-In)
+            // 3. FAN-IN: Coleta os resultados finalizados sem travar a requisição
             List<PartnerResponse> results = futures.stream()
                     .map(f -> {
                         if (f.isDone() && !f.isCompletedExceptionally()) {
@@ -77,7 +113,13 @@ public class BankAggregatorEngine {
                                 return f.getNow(null);
                             } catch (Exception ignored) {}
                         }
-                        return new PartnerResponse("UNKNOWN", "SLA_TIMEOUT", "TIMEOUT", maxSlaTimeoutMs, Map.of("error", "Estouro de SLA global da requisição"));
+                        return new PartnerResponse(
+                                "UNKNOWN",
+                                "SLA_TIMEOUT",
+                                "TIMEOUT",
+                                maxSlaTimeoutMs,
+                                Map.of("error", "Estouro de SLA global da requisição")
+                        );
                     })
                     .filter(r -> r != null)
                     .collect(Collectors.toList());
@@ -101,7 +143,10 @@ public class BankAggregatorEngine {
         }
     }
 
-    private PartnerResponse safeInvokePartner(PartnerMetadata partner, String userId, long timeoutMs) {
+    /**
+     * Invoca o parceiro de forma segura capturando exceções runtime sem quebrar as demais Virtual Threads.
+     */
+    private PartnerResponse safeInvokePartner(PartnerMetadata partner, String userId) {
         long start = System.currentTimeMillis();
         try {
             return partnerRegistry.invokePartner(partner, userId);

@@ -8,6 +8,14 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.time.Instant;
 import java.util.Map;
 
+/**
+ * 💡 Fala Dev! Tratamento global de exceções para garantir padronização dos contratos HTTP da API.
+ *
+ * Captura qualquer exceção não tratada na camada de Controller e retorna um JSON legível e estruturado
+ * evitando vazamento de stack traces internas para o cliente ou atacantes.
+ *
+ * @author Geovane Paredes
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 

@@ -12,6 +12,16 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/**
+ * 💡 Fala Dev! Suíte de testes automatizados do Bank Aggregator Service (JUnit 5 + AssertJ).
+ *
+ * Esta suíte garante que:
+ * 1. As 50 chamadas paralelas via Virtual Threads concluem em tempo drasticamente inferior ao sequencial.
+ * 2. Falhas parciais em um parceiro NÃO afetam nem derrubam os resultados dos demais parceiros.
+ * 3. O motor de benchmark calcula e valida a aceleração do Project Loom.
+ *
+ * @author Geovane Paredes
+ */
 class BankAggregatorServiceTest {
 
     private MockPartnerRegistry partnerRegistry;
@@ -48,7 +58,7 @@ class BankAggregatorServiceTest {
         CustomerDashboard dashboard = aggregatorEngine.aggregateFullDashboard("USER-TEST-PARTIAL", 2500);
 
         assertThat(dashboard).isNotNull();
-        // Garante que a resposta contem os resultados (sejam SUCCESS ou FAILED)
+        // Garante que a resposta contem os resultados (sejam SUCCESS, FAILED ou TIMEOUT)
         assertThat(dashboard.partnerResults()).allSatisfy(partner -> {
             assertThat(partner.providerId()).isNotBlank();
             assertThat(partner.status()).isIn("SUCCESS", "FAILED", "TIMEOUT");
